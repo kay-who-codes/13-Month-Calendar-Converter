@@ -42,8 +42,8 @@
   .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 18px; }
   .field { flex: 1 1 160px; min-width: 0; }
   label, dt { font-size: .82rem; font-weight: 700; }
-  input, button { min-height: 46px; border-radius: 10px; font: inherit; }
-  input {
+  input, select, button { min-height: 46px; border-radius: 10px; font: inherit; }
+  input, select {
     display: block; width: 100%; min-width: 0; margin-top: 5px; padding: 8px 10px;
     border: 1px solid #78658f; background: #171121; color: var(--ink);
   }
@@ -52,6 +52,7 @@
     color: var(--accent); font-weight: 700; cursor: pointer;
   }
   button:hover { background: #44315a; }
+  button:disabled { opacity: .5; cursor: default; }
   :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
   dl { display: grid; gap: 12px; margin-top: 20px; }
   .reading { padding: 13px 16px; border-radius: 14px; background: #2b223a; }
@@ -75,6 +76,24 @@
     gap: 10px 30px; margin-top: 20px; background: #261d34;
   }
   .explanation p { color: var(--muted); }
+  .reverse { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 15px; }
+  summary { cursor: pointer; font-weight: 700; color: var(--accent); }
+  .reverse-fields { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; margin-block: 12px; }
+  .nav { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .nav label { width: 100px; }
+  .nav button { padding-inline: 12px; }
+  .day-button { display: grid; align-content: center; width: 100%; min-width: 0; min-height: 54px; padding: 2px; background: transparent; border: 0; color: inherit; font-weight: inherit; line-height: 1.15; }
+  .day-button:hover { background: #d4baff22; }
+  .day-button small { display: block; margin-top: 3px; font-size: .67rem; font-weight: 500; }
+  .year-panel { margin-top: 20px; }
+  .year-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; margin-top: 14px; }
+  .year-grid button { text-align: left; }
+  .year-grid small { display: block; color: var(--muted); font-weight: 500; }
+  .year-grid button { align-self: start; padding-block: 10px; }
+  .mini-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; margin-top: 8px; text-align: center; }
+  .mini-grid span { border-radius: 4px; font-size: .72rem; font-weight: 500; }
+  .mini-grid .mini-selected { background: var(--accent); color: #24143b; font-weight: 750; }
+  .year-grid button[aria-current="date"] { border-color: var(--accent); }
   @media (max-width: 740px) {
     .workspace, .explanation { grid-template-columns: minmax(0, 1fr); }
   }
@@ -106,12 +125,30 @@
         <div class="reading"><dt>Gregorian calendar</dt><dd id="gregorian-date">—</dd></div>
         <div class="reading result"><dt>13-month calendar</dt><dd id="thirteen-month-date">—</dd></div>
       </dl>
+      <details class="reverse">
+        <summary>Convert from the 13-month calendar</summary>
+        <form id="reverse-form">
+          <div class="reverse-fields">
+            <label>Month or extra day<select id="reverse-month"></select></label>
+            <label>Day<input id="reverse-day" type="number" min="1" max="28" required></label>
+            <label>Year<input id="reverse-year" type="number" min="1" max="9999" required></label>
+          </div>
+          <button type="submit">Convert to Gregorian</button>
+          <p class="calendar-note" id="reverse-message" role="status"></p>
+        </form>
+      </details>
     </section>
     <section class="panel" aria-labelledby="month-title">
       <div class="calendar-head">
         <h2 id="month-title">Month grid</h2>
         <span class="month-count" id="month-count"></span>
       </div>
+      <form class="nav" id="browse-form">
+        <button type="button" id="previous-month" aria-label="Previous month">←</button>
+        <button type="button" id="next-month" aria-label="Next month">→</button>
+        <label>Browse year<input id="browse-year" type="number" min="1" max="9999" required></label>
+        <button type="submit">Go</button>
+      </form>
       <table aria-labelledby="month-title" aria-describedby="calendar-note">
         <thead>
           <tr>
@@ -125,6 +162,10 @@
       <p class="calendar-note" id="calendar-note">Each month starts on Sunday and spans four weeks.</p>
     </section>
   </div>
+  <details class="panel year-panel">
+    <summary id="year-title">Full year</summary>
+    <div class="year-grid" id="year-grid"></div>
+  </details>
   <section class="panel explanation" aria-labelledby="how-title">
     <h2 id="how-title">How the calendar works</h2>
     <p>Thirteen 28-day months cover the first 364 days of the year. Νεοτέλεια is the fourth month. December 31 is Year Day, and December 30 is Leap Day in Gregorian leap years. Both extra days sit outside the month grid and have no weekday in this calendar.</p>
@@ -146,13 +187,59 @@
   const monthCount = document.getElementById("month-count");
   const calendarNote = document.getElementById("calendar-note");
   const body = document.getElementById("month-days");
+  const browseYear = document.getElementById("browse-year");
+  const previousMonth = document.getElementById("previous-month");
+  const nextMonth = document.getElementById("next-month");
+  const reverseMonth = document.getElementById("reverse-month");
+  const reverseDay = document.getElementById("reverse-day");
+  const reverseYear = document.getElementById("reverse-year");
+  const reverseMessage = document.getElementById("reverse-message");
+  const yearTitle = document.getElementById("year-title");
+  const yearGrid = document.getElementById("year-grid");
+  const shortDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  let viewedYear;
+  let viewedMonth;
+
+  function gregorianDay(year, dayOfYear) {
+    const date = new Date(0);
+    date.setUTCFullYear(year, 0, dayOfYear);
+    return date;
+  }
+
+  function isLeapYear(year) {
+    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  }
+
+  function selectDate(date) {
+    picker.valueAsDate = date;
+    update();
+  }
+
+  function showMonth(year, month) {
+    selectDate(gregorianDay(year, month * 28 + 1));
+  }
+
+  [...months, "Year Day", "Leap Day"].forEach((name, index) => {
+    const option = document.createElement("option");
+    option.value = index;
+    option.textContent = name;
+    reverseMonth.append(option);
+  });
+
   const cells = [];
   for (let week = 0; week < 4; week += 1) {
     const row = body.insertRow();
     for (let weekday = 0; weekday < 7; weekday += 1) {
       const cell = row.insertCell();
-      cells.push(cell);
-      cell.textContent = cells.length;
+      const day = cells.length + 1;
+      const button = document.createElement("button");
+      const equivalent = document.createElement("small");
+      button.type = "button";
+      button.className = "day-button";
+      button.append(String(day), equivalent);
+      button.addEventListener("click", () => selectDate(gregorianDay(viewedYear, viewedMonth * 28 + day)));
+      cell.append(button);
+      cells.push({ cell, button, equivalent });
     }
   }
 
@@ -170,23 +257,93 @@
     return { month, day, label: `${weekday} ${day} ${months[month]}` };
   }
 
+  function renderYear(date) {
+    const fragment = document.createDocumentFragment();
+    function addEntry(name, first, last, onSelect) {
+      const button = document.createElement("button");
+      const range = document.createElement("small");
+      button.type = "button";
+      range.textContent = last ? `${shortDate.format(first)} – ${shortDate.format(last)}` : shortDate.format(first);
+      button.append(name, range);
+      const selected = date && date >= first && date <= (last ?? first);
+      if (selected) button.setAttribute("aria-current", "date");
+      if (last) {
+        const miniGrid = document.createElement("span");
+        miniGrid.className = "mini-grid";
+        miniGrid.setAttribute("aria-hidden", "true");
+        const selectedDay = selected ? (date - first) / 86400000 + 1 : null;
+        for (let day = 1; day <= 28; day += 1) {
+          const dayLabel = document.createElement("span");
+          dayLabel.textContent = day;
+          if (day === selectedDay) dayLabel.className = "mini-selected";
+          miniGrid.append(dayLabel);
+        }
+        button.append(miniGrid);
+      }
+      button.addEventListener("click", onSelect);
+      fragment.append(button);
+    }
+    months.forEach((month, index) => {
+      const first = gregorianDay(viewedYear, index * 28 + 1);
+      const last = gregorianDay(viewedYear, (index + 1) * 28);
+      addEntry(month, first, last, () => {
+        showMonth(viewedYear, index);
+        document.querySelector(".day-button").focus();
+      });
+    });
+    if (isLeapYear(viewedYear)) {
+      const leapDay = gregorianDay(viewedYear, 365);
+      addEntry("Leap Day", leapDay, null, () => {
+        selectDate(leapDay);
+        picker.focus();
+      });
+    }
+    const yearDay = gregorianDay(viewedYear, isLeapYear(viewedYear) ? 366 : 365);
+    addEntry("Year Day", yearDay, null, () => {
+      selectDate(yearDay);
+      picker.focus();
+    });
+    yearTitle.textContent = `Full year · ${viewedYear}`;
+    yearGrid.replaceChildren(fragment);
+  }
+
+  function syncReverseDay() {
+    reverseDay.disabled = Number(reverseMonth.value) >= 13;
+    reverseMessage.textContent = "";
+  }
+
   function update() {
     const date = picker.valueAsDate;
     const valid = date && picker.validity.valid;
     const converted = valid ? convertDate(date) : null;
     gregorianOutput.textContent = valid ? gregorianFormat.format(date) : "Choose a valid date";
     convertedOutput.textContent = valid ? converted.label : "—";
-    monthTitle.textContent = valid ? months[converted.month] : "Month grid";
-    monthCount.textContent = valid ? `Month ${converted.month + 1} of 13` : "";
+    if (valid) {
+      viewedYear = date.getUTCFullYear();
+      viewedMonth = converted.month;
+      reverseYear.value = date.getUTCFullYear();
+      reverseMonth.value = converted.day === null ? (converted.label === "Year Day" ? 13 : 14) : converted.month;
+      reverseDay.value = converted.day ?? 1;
+    }
+    syncReverseDay();
+    browseYear.value = viewedYear;
+    previousMonth.disabled = viewedYear === 1 && viewedMonth === 0;
+    nextMonth.disabled = viewedYear === 9999 && viewedMonth === 12;
+    monthTitle.textContent = months[viewedMonth];
+    monthCount.textContent = `Month ${viewedMonth + 1} of 13 · ${viewedYear}`;
     calendarNote.textContent = valid && converted.day === null
       ? `${converted.label} falls outside the month grid.`
-      : "Each month starts on Sunday and spans four weeks.";
-    cells.forEach((cell, index) => {
+      : "Each cell shows its Gregorian equivalent. Select a day to convert it.";
+    cells.forEach(({ cell, button, equivalent }, index) => {
       const selected = converted?.day === index + 1;
+      const cellDate = gregorianDay(viewedYear, viewedMonth * 28 + index + 1);
+      equivalent.textContent = shortDate.format(cellDate);
+      button.setAttribute("aria-label", `${index + 1} ${months[viewedMonth]}, Gregorian ${gregorianFormat.format(cellDate)}`);
       cell.classList.toggle("selected", selected);
-      if (selected) cell.setAttribute("aria-current", "date");
-      else cell.removeAttribute("aria-current");
+      if (selected) button.setAttribute("aria-current", "date");
+      else button.removeAttribute("aria-current");
     });
+    renderYear(valid ? date : null);
   }
 
   function showToday() {
@@ -196,8 +353,34 @@
     update();
   }
 
-  picker.addEventListener("input", update);
+  picker.addEventListener("input", () => update());
   document.getElementById("today").addEventListener("click", showToday);
+  previousMonth.addEventListener("click", () => {
+    if (viewedMonth === 0) showMonth(viewedYear - 1, 12);
+    else showMonth(viewedYear, viewedMonth - 1);
+  });
+  nextMonth.addEventListener("click", () => {
+    if (viewedMonth === 12) showMonth(viewedYear + 1, 0);
+    else showMonth(viewedYear, viewedMonth + 1);
+  });
+  document.getElementById("browse-form").addEventListener("submit", event => {
+    event.preventDefault();
+    showMonth(browseYear.valueAsNumber, viewedMonth);
+  });
+  reverseMonth.addEventListener("change", syncReverseDay);
+  document.getElementById("reverse-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const year = reverseYear.valueAsNumber;
+    const month = Number(reverseMonth.value);
+    if (month === 14 && !isLeapYear(year)) {
+      reverseMessage.textContent = `${year} has no Leap Day.`;
+      return;
+    }
+    const dayOfYear = month === 14 ? 365 : month === 13 ? (isLeapYear(year) ? 366 : 365) : month * 28 + reverseDay.valueAsNumber;
+    const date = gregorianDay(year, dayOfYear);
+    selectDate(date);
+    reverseMessage.textContent = gregorianFormat.format(date);
+  });
   showToday();
 </script>
 </body>
